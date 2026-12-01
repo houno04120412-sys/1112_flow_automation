@@ -572,6 +572,45 @@ class SignInClassify(unittest.TestCase):
 class FlowBrowserUnits(unittest.TestCase):
     """Transport helpers that need no browser."""
 
+    def test_create_project_when_home_promo_appears_after_navigation(self):
+        browser = flow_browser.FlowBrowser()
+        context = mock.Mock()
+        browser._browser = mock.Mock(contexts=[context])
+        context.cookies.return_value = [{"name": "SID", "domain": ".google.com"}]
+        page = mock.Mock(url="https://flow.google.com/")
+        context.pages = [page]
+        created_url = "https://flow.google.com/project/12345678-1234-1234-1234-123456789abc"
+        rendered, promo_open = False, False
+
+        def advance_render(_):
+            nonlocal rendered, promo_open
+            if not rendered:
+                rendered, promo_open = True, True
+
+        def close_dialogs(_):
+            nonlocal promo_open
+            if not promo_open:
+                return []
+            promo_open = False
+            return ["20 Flow 크레딧 받기"]
+
+        def wait_for_button(**_):
+            advance_render(None)
+            if promo_open:
+                raise TimeoutError("Flow home is hidden by the promo")
+
+        button = mock.Mock()
+        button.first.wait_for.side_effect = wait_for_button
+        button.first.click.side_effect = lambda **_: setattr(page, "url", created_url)
+        later = mock.Mock()
+        later.count.return_value = 0
+        page.get_by_role.side_effect = lambda role, name, **_: button if name == "새 프로젝트" else later
+        page.wait_for_timeout.side_effect = advance_render
+        page.evaluate.side_effect = close_dialogs
+
+        self.assertEqual(browser.create_project()["url"], created_url)
+        button.first.click.assert_called_once()
+
     def test_reference_upload_does_not_use_generation_timeout(self):
         now = 100.0
         submitted = None

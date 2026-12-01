@@ -380,29 +380,35 @@ class FlowBrowser:
             pass
 
     # ------------------------------------------------------------- probe (read-only)
+    def _wait_for_initial_render(self, page):
+        # The Flow promo can mount after the app first renders and hide it from role queries.
+        try:
+            page.wait_for_load_state("load", timeout=15000)
+            page.wait_for_timeout(2000)
+        except Exception:
+            pass
+
     def probe(self, project_url):
         """Readiness of the project page (prompt box), or of the home page (new-project button)
         when project_url is HOME_URL, i.e. no project has been created yet."""
         out = {"status": None, "error": None, "attached": None}
         try:
             page = self._ensure_page(project_url)
-            if "flow.google.com" in page.url:
-                try:  # let the app render so a promo dialog is in place before it is closed
-                    page.wait_for_load_state("load", timeout=15000)
-                    page.wait_for_timeout(2000)
-                except Exception:
-                    pass
+            is_flow = "flow.google.com" in page.url
+            if is_flow:
+                self._wait_for_initial_render(page)
                 self._close_dialogs(page)
-            if project_url == HOME_URL:
+            is_home = project_url == HOME_URL
+            if is_home:
                 box = page.get_by_role("button", name=NEW_PROJECT_NAME)
             else:
                 box = page.get_by_role("textbox", name=BOX_NAME)
-            if box.count() == 0 and "flow.google.com" in page.url:
+            if is_flow and (is_home or box.count() == 0):
                 try:  # a freshly opened tab is still loading the Flow app
-                    box.first.wait_for(state="attached", timeout=30000)
+                    box.first.wait_for(state="visible" if is_home else "attached", timeout=30000)
                 except Exception:
                     pass
-            has_prompt = box.count() > 0
+            has_prompt = box.first.is_visible() if is_home else box.count() > 0
             has_session = self._has_google_session()
             status = classify_signin(page.url, has_prompt, has_session)
             out["attached"] = {"url": page.url, "has_prompt": has_prompt, "session": has_session,
@@ -495,6 +501,7 @@ class FlowBrowser:
         page = self._ensure_page(HOME_URL)
         if "accounts.google.com" in page.url or not self._has_google_session():
             raise TransportError("login_required: Flow home is not signed in")
+        self._wait_for_initial_render(page)
         self._dismiss_cookie(page)
         btn = page.get_by_role("button", name=NEW_PROJECT_NAME)
         try:
