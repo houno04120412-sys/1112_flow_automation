@@ -2,7 +2,7 @@
 """Google Flow(Nano Banana 2.1) batch generator driven over CDP into the dedicated Windows Chrome.
 
 Input  : prompts.jsonl, one object per line:
-         {"id", "prompt", "ratio"?, "count"?, "ref_title"?, "quality"?}   (quality: "1k"|"2k")
+         {"id", "prompt", "ratio"?, "count"?, "ref_title"?, "ref_file"?, "quality"?}
 Output : <run>/images/<id>_<n>.jpg, <run>/manifest.json, <run>/logs/chunk_XX.txt
 
 Transport is Playwright CDP (tools/flow_browser.py) against a dedicated Chrome profile that the
@@ -39,7 +39,7 @@ READY_STATES = ("ready",)
 # results the browser reports before the submit click: a rerun cannot duplicate anything
 PRE_CLICK_REASONS = ("ref_not_found", "submit_disabled")
 # fatals raised before anything can be submitted: a retry needs no --force
-PRE_CLICK_FATALS = ("flow_not_ready", "settings_mismatch")
+PRE_CLICK_FATALS = ("flow_not_ready", "settings_mismatch", "reference_attach_failed")
 PREFLIGHT_FATAL = {"login_required": "login_required", "flow_not_ready": "flow_not_ready"}
 TRANSIENT_RE = re.compile(r"fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|Target closed|WebSocket|browser has been closed|cdp connect failed", re.I)
 
@@ -55,8 +55,9 @@ def prior_unresolved(entry):
 
 def load_items(path, ratio, count):
     items = []
+    path = Path(path).resolve()
     # utf-8-sig: Windows PowerShell 5 writes a BOM by default
-    for i, line in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), 1):
+    for i, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         if not line.strip():
             continue
         o = json.loads(line)
@@ -67,6 +68,11 @@ def load_items(path, ratio, count):
         if (o["ratio"] not in RATIOS or not 1 <= o["count"] <= 4 or not o.get("prompt")
                 or o["quality"] not in (None, *QUALITY)):
             raise SystemExit(f"invalid prompt line {i}: {line[:120]}")
+        if "ref_file" in o:
+            ref = o["ref_file"]
+            if not isinstance(ref, str) or not ref.strip() or o.get("ref_title"):
+                raise SystemExit(f"invalid ref_file on line {i}: use one local image path without ref_title")
+            o["ref_file"] = str((path.parent / Path(ref).expanduser()).resolve())
         items.append(o)
     ids = [o["id"] for o in items]
     if len(ids) != len(set(ids)):
@@ -353,7 +359,8 @@ def run(args):
         print(json.dumps({"blocked": blocked, "hint": "이전 실행이 제출까지 갔을 수 있거나 산출물이 이미 있어 다시 제출하지 않는다. 재생성은 --force로만 하며 기존 파일은 덮어쓰지 않고 .v2, .v3 이름으로 남긴다"}, ensure_ascii=False))
     if args.dry_run:
         plan = [{"id": o["id"], "ratio": o["ratio"], "count": o["count"],
-                 "quality": o.get("quality") or args.quality, "ref_title": o.get("ref_title") or ""} for o in todo]
+                 "quality": o.get("quality") or args.quality, "ref_title": o.get("ref_title") or "",
+                 **({"ref_file": o["ref_file"]} if "ref_file" in o else {})} for o in todo]
         print(json.dumps({"dry_run": True, "project": project_url or "new: " + title,
                           "project_source": project_src, "items": plan}, ensure_ascii=False, indent=1))
         return 0

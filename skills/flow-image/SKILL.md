@@ -1,6 +1,7 @@
 ---
 name: flow-image
-description: Google Flow(flow.google.com)의 무료 모델 Nano Banana 2.1로 이미지를 생성·대량 생성한다. "플로우로 제작", "플로우로 만들어", "플로우에서 생성", "Flow로 이미지", "나노바나나로 생성"처럼 Flow·나노바나나 이미지 제작을 요청받으면 반드시 사용. 로그인된 Flow 전용 Chrome을 Playwright(CDP)로 화면·마우스·키보드를 빼앗지 않고 백그라운드로 조작하며, 캐릭터·그림체·공간 일관성 시리즈, 참조 이미지 수정, 자동 검사·몽타주·1080 납품까지 포함. 영상(Veo)·유료 이미지 생성은 해당 없음.
+description: Google Flow에서 Nano Banana 2.1로 참조 이미지를 써서 생성하고, 다운로드·검사한다.
+when_to_use: 'Generate images or attach character sheets in Flow or Nano Banana, not Veo video.'
 ---
 
 # Flow 이미지 제작 (Nano Banana 2.1)
@@ -24,9 +25,8 @@ description: Google Flow(flow.google.com)의 무료 모델 Nano Banana 2.1로 �
 
 ## 절차
 1. **기획(모델 판단)**: 고정 블록(그림체·팔레트·캐릭터 외형·의상·공간)을 한 번 정해 모든 프롬프트에 그대로 넣고, 장면마다 행동·배경·구도만 바꾼다. 영어 프롬프트가 안정적이다.
-2. **기준 이미지**: 일관성 시리즈면 기준 1장을 먼저 생성한다(전신, 공간 포함). `manifest.json`의 `titles[0]`(Flow 자동 제목)이 참조 이름이다.
-3. **장면 생성**: 나머지 줄에 `"ref_title":"<기준 제목>"`과 `Keep the exact same girl/character, outfit and art style as the reference image.`를 넣는다.
-   한 줄 형식: `{"id":"c02","prompt":"...","ratio":"1:1","count":1,"ref_title":"..."}` (`ratio` 16:9·4:3·1:1·3:4·9:16, `count` 1~4, 선택 `"quality":"1k"|"2k"`).
+2. **기준 이미지**: 이미 승인된 로컬 캐릭터 시트가 있으면 다시 만들지 말고 `ref_file`로 지정한다. 같은 Flow 프로젝트에 기준 이미지가 있다면 `manifest.json`의 `titles[0]`을 `ref_title`로 쓴다. 둘 다 없다면 기준 이미지 1장을 먼저 만든다(전신, 공간 포함).
+3. **장면 생성**: `{"id":"c02","prompt":"Keep the same character, outfit and art style as the attached reference. ...","ratio":"9:16","count":1,"ref_file":"/절대/경로/cast.png"}`처럼 작성한다. `ref_file`은 PNG·JPEG·WebP(20 MiB 이하), 절대 경로 또는 **프롬프트 JSONL 파일 기준 상대 경로**다. `ref_title`과 함께 넣지 않는다. 도구가 전용 Chrome에서 지정 파일만 업로드하고 소재가 프롬프트에 붙은 것을 확인한 뒤 제출한다. 같은 배치의 동일 파일은 재사용한다. `ratio`는 16:9·4:3·1:1·3:4·9:16, `count`는 1~4, `quality`는 1k 또는 2k다.
    ```
    ~/.agents/bin/flow-run prompts.jsonl --run artifacts/runs/<YYYYMMDD-HHMMSS>-<작업명> [--quality 2k]
    ```
@@ -44,6 +44,7 @@ description: Google Flow(flow.google.com)의 무료 모델 Nano Banana 2.1로 �
 - 계정 1개, 사용자가 직접 로그인한 전용 Chrome에서만. Flow 내부 API 직접 호출 금지. 기본 간격(5~12초)·휴식(30개마다 1~3분)·`--max-items 280`을 낮추지 않는다.
 - 사용자에게 묻는 것은 이미지 내용(무엇을·몇 장·비율·화풍)뿐이다. 프로젝트·브라우저·실행 폴더·품질 기본값은 이 문서대로 정하고 묻지 않는다. 사람이 해야 하는 일은 Google 로그인 만료·캡차뿐이다.
 - 종료코드 2(연결 불가·로그인 만료·프로젝트 생성 실패 `project_create_failed`·설정 불일치·오류/한도 문구)면 멈추고 `manifest.json`의 `fatal`을 사용자에게 알린다. 원인이 풀리기 전 재실행 금지.
+- `reference_attach_failed`면 그 항목은 이미지를 생성하지 않았다. `fatal.reason`으로 로컬 파일과 첨부 실패를 확인한다. 이전 제출이 불확실하지 않은 경우 파일·UI 문제를 고친 뒤 같은 run을 `--force` 없이 이어간다. 참조를 생략해서 우회하지 않는다.
 - 연결 실패를 이유로 `gpt-image` 등 다른 모델·유료 API로 임의 전환하지 않는다. Flow 작업의 실패 사실과 실제 생성에 사용한 도구를 구분해 보고하고, 대체 모델 사용은 사용자 승인 뒤에만 한다.
 - 종료코드 3은 제출 여부가 불명확한 항목을 차단했다는 뜻이다. Flow에서 결과를 확인한 뒤 필요한 항목만 새 입력 파일에 담아 `--force`로 명시적으로 재생성한다. `--force`는 입력에 포함된 완료 항목도 재생성하므로 전체 배치에 무심코 붙이지 않는다. 기존 이미지는 덮지 않고 새 파일은 `a_1.v2.jpg`처럼 저장된다.
 - `fatal: download_unresolved`면 다운로드가 늦거나 취소돼 배치가 멈춘 것이다. 그 항목만 Flow에서 결과를 확인하고, 나머지는 같은 `--run`으로 이어서 실행한다. 전용 Chrome에서 사람이 직접 다운로드하지 않는다(자동 다운로드와 겹치면 그림이 뒤바뀔 수 있음).

@@ -19,7 +19,7 @@
 ## 1. 기획 (Claude)
 - 일관성 기준: 캐릭터/제품마다 "고정 블록"(외형·의상·팔레트·조명·렌즈·화풍)을 한 번 정하고 모든 프롬프트 앞에 그대로 붙인다. 장면별로 바뀌는 것은 행동·배경·구도만 둔다.
 - 기준 이미지가 필요하면 먼저 1~4장을 생성해 하나를 고르고, 그 타일의 Flow 제목(`manifest.json`의 `titles`)을 `ref_title`로 쓴다.
-- `prompts.jsonl` 한 줄 형식: `{"id":"s001","prompt":"...","ratio":"9:16","count":2,"ref_title":"..."}`. `ratio`·`count`·`ref_title`·`quality`(`"1k"`|`"2k"`)는 생략할 수 있다(명령 기본값 사용). 프롬프트는 영어가 안정적이다.
+- 외부에서 만든 기준 이미지나 기존 캐릭터 시트는 `{"id":"s001","prompt":"...","ratio":"9:16","count":1,"ref_file":"/path/to/cast.png"}`처럼 지정한다. `ref_file`은 JSONL 기준 상대 경로도 받으며, PNG·JPEG·WebP(20 MiB 이하)를 실제 Flow 소재로 첨부한다. 같은 프로젝트의 기존 타일을 참조할 때는 `ref_file` 대신 `ref_title`을 쓴다. `ratio`·`count`·참조·`quality`(`"1k"`|`"2k"`)는 생략할 수 있다. 프롬프트는 영어가 안정적이다.
 
 ## 2. 생성
 ```

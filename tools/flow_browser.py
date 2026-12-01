@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 
 CDP_URL = os.environ.get("FLOW_CDP_URL", "http://127.0.0.1:9222")
@@ -66,6 +67,12 @@ MORE_OPTIONS = "옵션 더보기"
 DOWNLOAD_MENU = "다운로드"
 ADD_TO_PROMPT_MENU = "프롬프트에 추가"
 CLEAR_NAME = "프롬프트 지우기"
+REF_PICKER = "프롬프트 상자에 소재 추가"
+REF_UPLOAD = "미디어 업로드"
+REF_LIST = "자산 목록"
+REF_LIMIT = 20 * 1024 * 1024
+REF_FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"),
+               "WEBP": ("webp", "image/webp")}
 
 PROBLEM_RE = re.compile(r"오류|실패|한도|제한|정책|위반|다시 시도|로그인|captcha|error|limit", re.I)
 # "reCAPTCHA 로 보호됨" is a permanent footer badge, not a challenge
@@ -304,6 +311,7 @@ class FlowBrowser:
         self._staging_wsl = None
         self._proof = (set(), set())
         self._frame_cdp = None
+        self._reference_assets = {}
         self.staging_leftovers = []
         self.staging_dir = ""
         self.closed_dialogs = []
@@ -547,9 +555,15 @@ class FlowBrowser:
         fatal = self._ensure_settings(page, item)
         if fatal:
             return None, [], fatal
-        t0 = time.time()
         self._clear_prompt(page)
-        if item.get("ref_title"):
+        if item.get("ref_file"):
+            try:
+                self._attach_reference_file(page, project_url, Path(item["ref_file"]))
+            except Exception as e:
+                self._close_menus(page)
+                return None, [], {"fatal": "reference_attach_failed", "ids": [item["id"]],
+                                  "reason": str(e)[:400]}
+        elif item.get("ref_title"):
             mark = "ref-" + str(item["id"])
             found = self._mark(page, "title", item["ref_title"], mark)
             if found:
@@ -573,6 +587,7 @@ class FlowBrowser:
         # durable "submitted" write happens here: a kill below may have submitted
         on_submit()
         btn.click(timeout=10000)
+        t0 = time.time()
         deadline = t0 + gen_timeout_s
         fresh = []
         while time.time() < deadline:
@@ -692,6 +707,53 @@ class FlowBrowser:
 
     def _tile_srcs(self, page):
         return page.evaluate(TILE_SRCS_JS, TILE)
+
+    def _attach_reference_file(self, page, project_url, path):
+        """Upload an explicitly supplied image through the UI and verify its prompt chip."""
+        from PIL import Image
+        from hashlib import sha256
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        with path.open("rb") as stream:
+            data = stream.read(REF_LIMIT + 1)
+        if len(data) > REF_LIMIT:
+            raise ValueError(f"{path.name}: reference image exceeds 20 MiB")
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in REF_FORMATS:
+                raise ValueError(f"{path.name}: reference must be PNG, JPEG or WebP")
+            ext, mime = REF_FORMATS[image.format]
+            image.verify()
+
+        key = (project_url, sha256(data).digest())
+        name = self._reference_assets.get(key)
+        chips = page.locator(".prompt-top-row").get_by_role("button", name="소재", exact=True)
+        chips.wait_for(state="hidden", timeout=5000)
+        page.get_by_role("button", name=REF_PICKER, exact=True).click(timeout=10000)
+        picker = page.locator(".cdk-overlay-container")
+        assets = picker.get_by_role("listbox", name=REF_LIST, exact=True)
+        if name is None:
+            name = f"flow-ref-{uuid.uuid4().hex}.{ext}"
+            with page.expect_file_chooser(timeout=10000) as chooser:
+                picker.get_by_role("button", name=REF_UPLOAD, exact=True).click(timeout=10000)
+            # FilePayload sends WSL bytes without asking Windows Chrome to resolve a WSL path.
+            chooser.value.set_files({"name": name, "mimeType": mime, "buffer": data})
+        else:
+            picker.get_by_role("textbox", name="애셋 검색", exact=True).fill(name)
+        # Exact label excludes the pending "업로드 중 … 이미지" option.
+        assets.get_by_role("option", name=f"{name} 이미지", exact=True).click(timeout=60000)
+        # An already-selected asset can attach directly; otherwise wait for its
+        # own preview so the previous asset's confirmation cannot be clicked.
+        preview = picker.get_by_role("img", name=f"{name} 미리보기", exact=True)
+        preview.or_(chips).wait_for(state="visible", timeout=10000)
+        if not chips.is_visible():
+            try:
+                picker.get_by_role("button", name=ADD_TO_PROMPT_MENU, exact=True).click(timeout=10000)
+            except PlaywrightTimeout:
+                if assets.is_visible() or not chips.is_visible():
+                    raise
+        assets.wait_for(state="hidden", timeout=10000)
+        chips.wait_for(state="visible", timeout=10000)
+        self._reference_assets[key] = name
 
     def _mark(self, page, key, val, mark):
         """Tag the tile's group with data-fr so it can be located; returns its title or None."""

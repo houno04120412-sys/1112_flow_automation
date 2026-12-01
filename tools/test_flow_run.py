@@ -572,6 +572,56 @@ class SignInClassify(unittest.TestCase):
 class FlowBrowserUnits(unittest.TestCase):
     """Transport helpers that need no browser."""
 
+    def test_reference_upload_does_not_use_generation_timeout(self):
+        now = 100.0
+        submitted = None
+        browser = flow_browser.FlowBrowser()
+        browser._settings = "1:1|1"
+        page = mock.Mock()
+        page.get_by_role.return_value.is_disabled.return_value = False
+
+        def wait(ms):
+            nonlocal now
+            now += ms / 1000
+
+        def submit():
+            nonlocal submitted
+            submitted = now
+
+        def evaluate(script, *_):
+            if script == flow_browser.TILE_SRCS_JS:
+                return ["new.png"] if submitted is not None and now - submitted >= 5 else []
+            if script == flow_browser.MARK_JS:
+                return "New"
+
+        page.wait_for_timeout.side_effect = wait
+        page.evaluate.side_effect = evaluate
+        item = {"id": "a", "ref_file": "/unused.png", "prompt": "scene", "ratio": "1:1", "count": 1}
+        with (mock.patch.object(flow_browser, "time", mock.Mock(time=lambda: now)),
+              mock.patch.object(browser, "_ensure_page", return_value=page),
+              mock.patch.object(browser, "_attach_reference_file", side_effect=lambda *_: wait(60000)),
+              mock.patch.object(browser, "_download_via_staging", return_value=JPEG)):
+            result, images, fatal = browser.generate(
+                "https://flow.google.com/project/x", item, "1K 원본 크기", submit, 60, 30)
+        self.assertEqual((result["status"], images, fatal), ("done", [(1, JPEG)], None), result)
+
+    def test_missing_local_reference_blocks_submission(self):
+        with tempfile.TemporaryDirectory() as d:
+            browser = flow_browser.FlowBrowser()
+            browser._settings = "1:1|1"
+            page = mock.Mock()
+            page.evaluate.return_value = None
+            on_submit = mock.Mock()
+            item = {"id": "a", "ref_file": str(Path(d) / "missing.png"), "ratio": "1:1", "count": 1}
+            with mock.patch.object(browser, "_ensure_page", return_value=page):
+                result, images, fatal = browser.generate(
+                    "https://flow.google.com/project/x", item, "1K 원본 크기", on_submit, 30, 30)
+            on_submit.assert_not_called()
+            self.assertIsNone(result)
+            self.assertEqual(images, [])
+            self.assertEqual(fatal["fatal"], "reference_attach_failed")
+            self.assertIn("missing.png", fatal["reason"])
+
     def test_reference_menu_timeout_before_submission_remains_retryable(self):
         browser = flow_browser.FlowBrowser()
         browser._settings = "1:1|1"
