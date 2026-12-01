@@ -21,6 +21,7 @@ Probed 2026-11-16 (Chrome 157, playwright 1.65.2, WSL2 mirrored networking):
 CLI: flow_browser.py start  — launch the dedicated Chrome with the exact flags only when its
 CDP endpoint is not already answering; flow_browser.py check — read-only reachability report.
 """
+import io
 import json
 import os
 import re
@@ -263,13 +264,18 @@ class DownloadTracker:
         """Read and remove only the guid-named file of this download (allowAndName)."""
         p = self.directory / guid
         if not p.is_file():
-            matches = sorted(q for q in self.directory.glob(guid + "*") if q.is_file())
-            p = matches[0] if matches else p
-        if not p.is_file():
             return None
         raw = p.read_bytes()
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            # Flow can deliver PNG; flow-run's output and resume contract is .jpg.
+            from PIL import Image
+
+            out = io.BytesIO()
+            with Image.open(io.BytesIO(raw)) as image:
+                image.convert("RGB").save(out, format="JPEG", quality=95, subsampling=0)
+            raw = out.getvalue()
         if not raw.startswith(b"\xff\xd8"):
-            return None  # not the JPEG the menu provides: leave the file where it is
+            return None  # leave unexpected files where they are
         p.unlink()
         return raw
 
@@ -546,7 +552,12 @@ class FlowBrowser:
         if item.get("ref_title"):
             mark = "ref-" + str(item["id"])
             found = self._mark(page, "title", item["ref_title"], mark)
-            if not found or not self._open_tile_menu(page, mark):
+            if found:
+                try:
+                    self._open_tile_menu(page, mark)
+                except Exception:
+                    found = False  # no prompt was submitted; preserve the retryable outcome
+            if not found:
                 self._close_menus(page)
                 return {"id": item["id"], "status": "failed", "reason": "ref_not_found"}, [], None
             page.get_by_role("menuitem", name=ADD_TO_PROMPT_MENU).click(timeout=10000)
@@ -580,24 +591,29 @@ class FlowBrowser:
         titles = [self._mark(page, "src", s, "%s-%d" % (item["id"], k + 1)) or "" for k, s in enumerate(fresh)]
         # re-mark first tile and hover it so its prompt shows for the verified check
         self._mark(page, "src", fresh[0], "%s-1" % item["id"])
-        page.locator('[data-fr="%s-1"] img' % item["id"]).hover(timeout=10000)
+        self._tile_image(page, "%s-1" % item["id"]).hover(timeout=10000)
         page.wait_for_timeout(800)
         verified = _norm(item["prompt"][:40]) in _norm(self._body_text(page))
         images = []
+        download_errors = []
         fatal = None
         for k in range(got):
             raw, unresolved = None, None
             try:
                 mk = "%s-%d" % (item["id"], k + 1)
                 # re-mark right before use: Flow re-renders tiles on hover and drops the marker
-                if self._mark(page, "src", fresh[k], mk) is not None and self._open_tile_menu(page, mk):
-                    page.get_by_role("menuitem", name=DOWNLOAD_MENU).hover(timeout=10000)
-                    page.wait_for_timeout(900)
-                    raw = self._download_via_staging(page, quality_label, dl_timeout_s, project_url)
+                if self._mark(page, "src", fresh[k], mk) is None:
+                    raise RuntimeError("result tile no longer found")
+                self._open_tile_menu(page, mk)
+                # A click opens the Angular Material submenu without relying on hover timing.
+                page.get_by_role("menuitem", name=DOWNLOAD_MENU, exact=True).click(timeout=10000)
+                raw = self._download_via_staging(page, quality_label, dl_timeout_s, project_url)
+                if raw is None:
+                    download_errors.append({"tile": k + 1, "error": "missing or unsupported staged file"})
             except DownloadUnresolved as e:
                 unresolved = e
-            except Exception:
-                raw = None
+            except Exception as e:
+                download_errors.append({"tile": k + 1, "error": str(e)[:400]})
             finally:
                 self._close_menus(page)
             if raw:
@@ -614,8 +630,11 @@ class FlowBrowser:
         reason = "" if saved else "download_failed"
         if fatal:
             reason = "download_unresolved: " + fatal["reason"]
-        return {"id": item["id"], "status": status, "reason": reason,
-                "gen_s": gen_s, "got": got, "saved": saved, "verified": verified, "titles": titles}, images, fatal
+        result = {"id": item["id"], "status": status, "reason": reason,
+                  "gen_s": gen_s, "got": got, "saved": saved, "verified": verified, "titles": titles}
+        if download_errors:
+            result["download_errors"] = download_errors
+        return result, images, fatal
 
     # ------------------------------------------------------------- UI steps
     def _dismiss_cookie(self, page):
@@ -678,15 +697,14 @@ class FlowBrowser:
         """Tag the tile's group with data-fr so it can be located; returns its title or None."""
         return page.evaluate(MARK_JS, [key, val, mark, TILE])
 
+    def _tile_image(self, page, mark):
+        return page.locator('[data-fr="%s"] %s' % (mark, TILE))
+
     def _open_tile_menu(self, page, mark):
-        try:
-            page.locator('[data-fr="%s"] img' % mark).hover(timeout=10000)
-            page.wait_for_timeout(500)
-            page.locator('[data-fr="%s"] button[aria-label="%s"]' % (mark, MORE_OPTIONS)).click(timeout=10000)
-            page.wait_for_timeout(900)
-            return True
-        except Exception:
-            return False
+        self._tile_image(page, mark).hover(timeout=10000)
+        page.wait_for_timeout(500)
+        page.locator('[data-fr="%s"]' % mark).get_by_role(
+            "button", name=MORE_OPTIONS, exact=True).click(timeout=10000)
 
     def _close_menus(self, page):
         try:
@@ -710,8 +728,14 @@ class FlowBrowser:
         """
         self._set_download_behavior()
         self._proof = (self._page_frames(page), expected_hosts(project_url))
+        option = page.get_by_role("menuitem", name=quality_label, exact=True)
+        option.click(trial=True, timeout=10000)
         mark = self._tracker.mark()
-        page.get_by_role("menuitem", name=quality_label).click(timeout=10000)
+        try:
+            option.click(timeout=10000)
+        except Exception as e:
+            # The action may have reached Chrome; do not issue another download click.
+            raise DownloadUnresolved("click_unconfirmed: " + str(e)[:250]) from e
         return self._tracker.fetch(mark, 15, dl_timeout_s,
                                    pump=lambda s: page.wait_for_timeout(int(s * 1000)))
 

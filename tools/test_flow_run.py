@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Regression tests for flow_run: transport preflight, fatal persistence and resume safety.
 
-Run: python3 tools/test_flow_run.py
+Run: .venv/bin/python tools/test_flow_run.py
 The browser boundary (flow_run.FlowBrowser) is mocked, so no browser, no Flow submission and no
-image bytes beyond a tiny fake JPEG are involved.
+real Flow downloads are involved.
 """
 import contextlib, io, json, sys, tempfile, unittest
 from pathlib import Path
@@ -456,6 +456,23 @@ class DownloadBinding(unittest.TestCase):
         self.assertEqual(t.fetch(mark, 1, 1, pump=lambda s: None), b"\xff\xd8mine")
         self.assertFalse((self.dir / "mine").exists(), "the bound file is consumed")
 
+    def test_completed_flow_png_is_saved_as_jpeg(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as d:
+            staged = Path(d) / "g1"
+            Image.new("RGB", (3, 2), (192, 32, 16)).save(staged, format="PNG")
+            t = flow_browser.DownloadTracker(d)
+            mark = t.mark()
+            t.feed({"kind": "begin", "guid": "g1", "verified": True})
+            t.feed({"kind": "progress", "guid": "g1", "state": "completed"})
+            raw = t.fetch(mark, 1, 1)
+            self.assertIsNotNone(raw, "a completed Flow PNG must not be discarded")
+            with Image.open(io.BytesIO(raw)) as saved:
+                self.assertEqual((saved.format, saved.size), ("JPEG", (3, 2)))
+                saved.load()
+            self.assertFalse(staged.exists(), "the bound PNG is consumed after conversion")
+
     def test_r1_foreign_frame_begin_is_never_adopted_or_deleted(self):
         """A user's JPEG download in another tab beginning after our click: not adopted,
         not deleted, and the download is unresolvable for our click."""
@@ -554,6 +571,22 @@ class SignInClassify(unittest.TestCase):
 
 class FlowBrowserUnits(unittest.TestCase):
     """Transport helpers that need no browser."""
+
+    def test_reference_menu_timeout_before_submission_remains_retryable(self):
+        browser = flow_browser.FlowBrowser()
+        browser._settings = "1:1|1"
+        page = mock.Mock()
+        page.evaluate.side_effect = lambda script, *_: "Reference" if script == flow_browser.MARK_JS else None
+        page.locator.return_value.hover.side_effect = TimeoutError("tile hover timed out")
+        item = {"id": "a", "ref_title": "Reference", "ratio": "1:1", "count": 1}
+        on_submit = mock.Mock()
+        with mock.patch.object(browser, "_ensure_page", return_value=page):
+            result, images, fatal = browser.generate(
+                "https://flow.google.com/project/x", item, "1K 원본 크기", on_submit, 30, 30)
+        on_submit.assert_not_called()
+        self.assertEqual((result["status"], images, fatal), ("failed", [], None))
+        self.assertFalse(flow_run.is_ambiguous(result, []), result)
+        self.assertTrue(flow_run.is_ambiguous(dict(result, submission_unresolved=True), []))
 
     def test_chrome_cmdline_carries_the_exact_flags(self):
         c = flow_browser.chrome_cmdline()
