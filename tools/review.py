@@ -4,6 +4,7 @@
   check   <run>                 validate images -> <run>/check.json, PASS/FAIL (exit 0/1)
   montage <run> [--ids a,b]     numbered contact sheets -> <run>/montage_NN.jpg
   fit     <run> --size WxH      center-crop + LANCZOS downscale -> <run>/final_WxH/
+          [--label a_1 --crop-bottom PX]   trim one selected image before fitting
   --self-test                   synthetic end-to-end test, prints PASS/FAIL
 """
 import argparse, contextlib, hashlib, io, json, math, os, random, re, shutil, sys, tempfile
@@ -151,23 +152,44 @@ def cmd_montage(a):
 def cmd_fit(a):
     m = re.fullmatch(r"(\d+)x(\d+)", a.size)
     tw, th = int(m.group(1)), int(m.group(2))
-    outdir = os.path.join(a.run, f"final_{tw}x{th}")
+    bottom = a.crop_bottom or 0
+    selected = entries(a.run)
+    if bottom:
+        selected = [entry for entry in selected if entry[1] == a.label]
+        if len(selected) != 1:
+            print(f"FAIL expected one image with label {a.label!r}, found {len(selected)}")
+            return 1
+    suffix = f"_bottom{bottom}" if bottom else ""
+    outdir = os.path.join(a.run, f"final_{tw}x{th}{suffix}")
     os.makedirs(outdir, exist_ok=True)
     done, fails = [], []
-    for item_id, label, rel, path in entries(a.run):
+    for item_id, label, rel, path in selected:
         if not os.path.isfile(path):
             fails.append(f"missing: {rel}")
             continue
         with Image.open(path) as im:
             w, h = im.size
-            cw, ch = (w, round(w * th / tw)) if w * th <= h * tw else (round(h * tw / th), h)
+            available_h = h - bottom
+            if available_h <= 0:
+                fails.append(f"crop_bottom_out_of_range: {rel} {bottom}px >= {h}px")
+                continue
+            cw, ch = ((w, round(w * th / tw)) if w * th <= available_h * tw
+                      else (round(available_h * tw / th), available_h))
             if cw < tw or ch < th:
                 fails.append(f"too_small_for_{tw}x{th}: {rel} {w}x{h} (crop {cw}x{ch})")
                 continue
-            l, t = (w - cw) // 2, (h - ch) // 2
+            l, t = (w - cw) // 2, (available_h - ch) // 2
             out = im.convert("RGB").resize((tw, th), Image.LANCZOS, box=(l, t, l + cw, t + ch))
         dst = os.path.join(outdir, label + ".jpg")
-        out.save(dst, "JPEG", quality=95, subsampling=0)
+        if bottom:
+            try:
+                with open(dst, "xb") as f:
+                    out.save(f, "JPEG", quality=95, subsampling=0)
+            except FileExistsError:
+                fails.append(f"output_exists: {dst}")
+                continue
+        else:
+            out.save(dst, "JPEG", quality=95, subsampling=0)
         done.append(dst)
     print("PASS" if not fails else "FAIL", f"{len(done)} written to {outdir}")
     for x in fails:
@@ -267,6 +289,32 @@ def self_test():
         if rc != 0 or not out.startswith("PASS"):
             errs.append(f"clean fit bad: {out}")
 
+        trim = os.path.join(tmp, "trim")
+        os.makedirs(os.path.join(trim, "images"))
+        mark = Image.new("RGB", (1280, 1160), "green")
+        ImageDraw.Draw(mark).rectangle((110, 1090, 240, 1159), fill="red")
+        source = os.path.join(trim, "images", "a_1.jpg")
+        mark.save(source)
+        source_hash = sha(source)
+        write_json(os.path.join(trim, "manifest.json"), {"items": items[:1]})
+        args = ["fit", trim, "--size", "1080x1080", "--label", "a_1", "--crop-bottom"]
+        rc, out = run_cmd(args + ["80"])
+        dst = os.path.join(trim, "final_1080x1080_bottom80", "a_1.jpg")
+        if rc != 0:
+            errs.append(f"selected crop failed: {out}")
+        else:
+            with Image.open(dst) as im:
+                r, g, b = im.getpixel((40, 1070))
+                if im.size != (1080, 1080) or g <= max(r, b):
+                    errs.append("selected crop did not remove the bottom mark")
+            cropped_hash = sha(dst)
+            rc, out = run_cmd(args + ["80"])
+            if rc != 1 or "output_exists" not in out or sha(dst) != cropped_hash:
+                errs.append(f"selected crop overwrote an existing output: {out}")
+        rc, out = run_cmd(args + ["81"])
+        if rc != 1 or "too_small_for" not in out or sha(source) != source_hash:
+            errs.append(f"selected crop upscaled or changed its source: {out}")
+
         after = {p: sha(os.path.join(run, "images", p)) for p in os.listdir(os.path.join(run, "images"))}
         if before != after:
             errs.append("originals modified")
@@ -299,12 +347,17 @@ def main(argv=None):
     f = sub.add_parser("fit", help="center-crop + downscale to exact size")
     f.add_argument("run")
     f.add_argument("--size", required=True, choices=FIT_SIZES)
+    f.add_argument("--label", help="image label from the montage, e.g. a_1 (with --crop-bottom)")
+    f.add_argument("--crop-bottom", type=int, metavar="PX", help="trim positive source pixels from the bottom (with --label)")
     a = p.parse_args(argv)
     if a.self_test:
         return self_test()
     if not a.cmd:
         p.print_help()
         return 2
+    if a.cmd == "fit" and (bool(a.label) != (a.crop_bottom is not None) or
+                          (a.crop_bottom is not None and a.crop_bottom <= 0)):
+        f.error("--label and a positive --crop-bottom PX must be used together")
     return {"check": cmd_check, "montage": cmd_montage, "fit": cmd_fit}[a.cmd](a)
 
 

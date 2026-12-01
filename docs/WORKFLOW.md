@@ -57,3 +57,11 @@ python3 tools/flow_run.py prompts.jsonl --ratio 1:1 --count 2 --quality 1k
 .venv/bin/python tools/review.py fit <run> --size 1080x1920   # 또는 1080x1080, 1920x1080
 ```
 합격한 항목만 `final_<WxH>/`에서 전달한다. 원본은 고치지 않는다.
+
+### 가시 워터마크가 있는 컷
+- 먼저 다운로드 원본을 확인한다. 원본에 표시가 없으면 기본 `fit`만 쓴다. 표시가 있다면 Flow 프로필의 `Visible watermarking` 옵션이 계정에서 허용되는지 확인하고, 끌 수 있으면 공식 설정을 우선한다. [Google Flow 도움말](https://support.google.com/flow/answer/16353333?hl=en) 기준으로 한국에서는 Google One AI Ultra 20x가 아니면 가시 표시가 자동 적용된다.
+- 표시를 유지해야 하는 용도에는 크롭을 적용하지 않는다. 편집이 허용되고 좌하단이 여백인 컷만, 몽타주 라벨과 표시 위까지 잘라낼 **원본 기준 하단 픽셀 수**를 컷마다 지정한다. 예시의 `80`은 기본값이 아니다.
+  ```bash
+  ~/.agents/bin/flow-review fit <run> --size 1080x1920 --label c02_1 --crop-bottom 80
+  ```
+- 결과는 `final_<WxH>_bottom<PX>/`에 따로 쓰며, 원본이나 기존 결과를 덮어쓰지 않는다. 하단을 자른 뒤 지정 규격으로 중앙 크롭·다운스케일한다. 픽셀이 부족하면 확대하지 않고 실패한다. 최종본에서 표시 잔여, 인물·핵심 요소 잘림, 구도 변화를 확인하고 통과한 컷만 사용한다. 실패하면 원본을 유지하거나 다른 컷을 고른다. 비가시 SynthID는 별도로 탐지하거나 제거하지 않는다.
