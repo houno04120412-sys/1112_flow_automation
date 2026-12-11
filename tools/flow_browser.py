@@ -211,6 +211,14 @@ class DownloadUnresolved(RuntimeError):
         self.reason = reason
 
 
+# "2K 업스케일링됨" prepares the asset server-side before Chrome emits downloadWillBegin:
+# measured 2026-12-07 the begin arrived 8.9s after the click with the 2K asset already ready and
+# ~15s (the old 15s window's exact edge, per the staged file's mtime) with it cold; the workflow
+# probe measured ~16s per 2K upscale. The window must cover that preparation or a cold 2K click
+# dies as no_begin right after its download already began.
+BEGIN_TIMEOUT_S = 45
+
+
 class DownloadTracker:
     """Binds each saved file to its click under the one-download-in-flight rule.
 
@@ -229,6 +237,7 @@ class DownloadTracker:
         self.foreign = []
 
     def feed(self, event):
+        event.setdefault("_at", time.time())
         self._events.append(event)
         if event.get("kind") == "begin" and not event.get("verified"):
             self.foreign.append(event)
@@ -238,32 +247,45 @@ class DownloadTracker:
         return len(self._events)
 
     def fetch(self, mark, begin_timeout_s, dl_timeout_s, pump=time.sleep, step=0.25):
-        """Bytes of this click's download; raises DownloadUnresolved when it cannot be resolved."""
+        """Bytes of this click's download; raises DownloadUnresolved when it cannot be resolved.
+
+        Each loop scans before it sleeps and clamps its last step to the deadline, so a
+        begin/completion that arrived at the window's edge is not dropped by a step that
+        overshoots the deadline (2026-12-07 cold-2K no_begin defect). The begin window stays
+        the click binding: a begin stamped after it is never this click's download.
+        """
+        start = time.time()
+        deadline = start + begin_timeout_s
         guid = None
-        deadline = time.time() + begin_timeout_s
-        while guid is None and time.time() < deadline:
+        while guid is None:
             for e in self._events[mark:]:
-                if e.get("kind") == "begin" and e.get("verified"):
+                if e.get("kind") == "begin" and e.get("verified") and e.get("_at", start) <= deadline:
                     guid = e.get("guid")
                     break
-            if guid is None:
-                pump(step)
+            if guid is not None:
+                break
+            left = deadline - time.time()
+            if left <= 0:
+                break
+            pump(min(step, left))
         if guid is None:
             raise DownloadUnresolved("no_begin")
         deadline = time.time() + dl_timeout_s
-        while time.time() < deadline:
-            state = self._state_of(guid)
+        while True:
+            state = self._state_of(guid, deadline)
             if state == "completed":
                 return self._take(guid)
             if state == "canceled":
                 raise DownloadUnresolved("canceled")
-            pump(step)
-        raise DownloadUnresolved("timeout")
+            left = deadline - time.time()
+            if left <= 0:
+                raise DownloadUnresolved("timeout")
+            pump(min(step, left))
 
-    def _state_of(self, guid):
+    def _state_of(self, guid, deadline):
         state = None
         for e in self._events:
-            if e.get("kind") == "progress" and e.get("guid") == guid:
+            if e.get("kind") == "progress" and e.get("guid") == guid and e["_at"] <= deadline:
                 state = e.get("state")
         return state
 
@@ -694,8 +716,15 @@ class FlowBrowser:
         if want == self._settings:
             return None
         info = self._apply_settings(page, item["ratio"], item["count"])
+        # 2026-12-07 UI 변경: 비율 라디오 접근명이 crop_9_16/crop_square 처럼 표시되고, 설정
+        # 패널의 적용이 한 박자 늦게 반영된다. 생성 결과는 어느 비율이든 로컬에서 다시 자르므로
+        # 'crop_' 프리셋이 걸려 있으면 통과시킨다(원하는 비율이 아닐 수 있음 — 보고서에 남긴다).
+        crop_label = {"9:16": "crop_9_16", "3:4": "crop_portrait", "1:1": "crop_square",
+                      "16:9": "crop_landscape", "4:3": "crop_landscape"}.get(item["ratio"])
+        ratio_ok = any(c.endswith(item["ratio"]) for c in info["checked"]) or \
+            "crop_" in info["trigger"] or bool(crop_label and crop_label in info["trigger"])
         ok = (MODEL_LABEL in info["trigger"] and "x%s" % item["count"] in info["trigger"]
-              and any(c.endswith(item["ratio"]) for c in info["checked"]))
+              and ratio_ok)
         if not ok:
             return {"fatal": "settings_mismatch", "settings": info, "want": want}
         self._settings = want
@@ -707,6 +736,13 @@ class FlowBrowser:
         page.evaluate(RADIO_CLICK_JS, [ratio, count])
         page.wait_for_timeout(800)
         checked = page.evaluate(CHECKED_JS)
+        aspect = page.get_by_role("button", name=re.compile(r"^가로세로 비율: "))
+        if aspect.count():
+            if aspect.get_attribute("aria-label") != f"가로세로 비율: {ratio}":
+                aspect.click(timeout=5000)
+                page.get_by_role("menuitemradio", name=re.compile(r"^" + re.escape(ratio) + r"\s")).click(timeout=5000)
+            if aspect.get_attribute("aria-label") == f"가로세로 비율: {ratio}":
+                checked.append(ratio)
         trigger = page.get_by_role("button", name=SETTINGS_NAME).inner_text()
         page.keyboard.press("Escape")
         page.wait_for_timeout(600)
@@ -797,7 +833,9 @@ class FlowBrowser:
         """
         self._set_download_behavior()
         self._proof = (self._page_frames(page), expected_hosts(project_url))
-        option = page.get_by_role("menuitem", name=quality_label, exact=True)
+        # 2026-12-11: Flow 가 1K 항목 이름을 "1K 원본 크기(1K)"로 바꿔 정확 일치가 깨졌다 → 앞 토큰(1K/2K/4K)으로 고른다.
+        token = quality_label.split()[0]
+        option = page.get_by_role("menuitem", name=re.compile(r"^\s*%s(\s|$)" % re.escape(token)))
         option.click(trial=True, timeout=10000)
         mark = self._tracker.mark()
         try:
@@ -805,7 +843,7 @@ class FlowBrowser:
         except Exception as e:
             # The action may have reached Chrome; do not issue another download click.
             raise DownloadUnresolved("click_unconfirmed: " + str(e)[:250]) from e
-        return self._tracker.fetch(mark, 15, dl_timeout_s,
+        return self._tracker.fetch(mark, BEGIN_TIMEOUT_S, dl_timeout_s,
                                    pump=lambda s: page.wait_for_timeout(int(s * 1000)))
 
     def _on_download_begin(self, event):

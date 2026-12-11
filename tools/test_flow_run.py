@@ -5,7 +5,7 @@ Run: .venv/bin/python tools/test_flow_run.py
 The browser boundary (flow_run.FlowBrowser) is mocked, so no browser, no Flow submission and no
 real Flow downloads are involved.
 """
-import contextlib, io, json, sys, tempfile, unittest
+import contextlib, io, json, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -531,6 +531,58 @@ class DownloadBinding(unittest.TestCase):
         self.assertIsNone(t.fetch(mark, 1, 1, pump=lambda s: None),
                           "a missing guid file must not fall back to a different file")
         self.assertTrue((self.dir / "other").exists())
+
+    def test_begin_at_the_window_edge_is_not_dropped_by_the_final_step(self):
+        """2026-12-07 cold-2K defect: the begin arrived inside the window but during the last
+        step sleep, and the old loop exited on its deadline check without rescanning it."""
+        t = self.tracker()
+        (self.dir / "g1").write_bytes(b"\xff\xd8edge")
+        mark = t.mark()
+
+        def pump(_s):
+            t.feed({"kind": "begin", "guid": "g1", "url": "blob:https://flow.google.com/x", "verified": True})
+            t.feed({"kind": "progress", "guid": "g1", "state": "completed"})
+            time.sleep(0.2)  # the step overshoots the 0.05s window after the begin already arrived
+
+        self.assertEqual(t.fetch(mark, 0.05, 1, pump=pump, step=0.2), b"\xff\xd8edge",
+                         "an in-window begin must be honored even when the final step overshoots")
+        self.assertFalse((self.dir / "g1").exists(), "the bound file is consumed")
+
+    def test_begin_after_the_window_is_never_this_click(self):
+        """The race fix must not widen the window: a begin stamped after it stays no_begin."""
+        t = self.tracker()
+        (self.dir / "g1").write_bytes(b"\xff\xd8late")
+        mark = t.mark()
+
+        def pump(_s):
+            time.sleep(0.2)  # the window closes before the begin arrives
+            t.feed({"kind": "begin", "guid": "g1", "url": "blob:https://flow.google.com/x", "verified": True})
+            t.feed({"kind": "progress", "guid": "g1", "state": "completed"})
+
+        with self.assertRaises(flow_browser.DownloadUnresolved) as cm:
+            t.fetch(mark, 0.05, 1, pump=pump, step=0.2)
+        self.assertEqual(cm.exception.reason, "no_begin")
+        self.assertTrue((self.dir / "g1").exists(), "a late begin is never adopted or deleted")
+
+
+    def test_completion_after_the_download_deadline_is_not_adopted(self):
+        t = self.tracker()
+        staged = self.dir / "g1"
+        staged.write_bytes(JPEG)
+        mark = t.mark()
+        now = 100.0
+
+        def pump(_s):
+            nonlocal now
+            now += 2.0
+            t.feed({"kind": "progress", "guid": "g1", "state": "completed"})
+
+        with mock.patch.object(flow_browser.time, "time", lambda: now):
+            t.feed({"kind": "begin", "guid": "g1", "verified": True})
+            with self.assertRaises(flow_browser.DownloadUnresolved) as cm:
+                t.fetch(mark, 1, 1, pump=pump)
+        self.assertEqual(cm.exception.reason, "timeout")
+        self.assertEqual(staged.read_bytes(), JPEG)
 
 
 class BeginProof(unittest.TestCase):
