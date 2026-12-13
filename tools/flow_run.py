@@ -21,7 +21,7 @@ Reliability contract:
   automatically resubmit a possibly-submitted item. Only `--force` authorizes a resubmission,
   and versioned names (a_1.v2.jpg) keep earlier output from ever being overwritten.
 """
-import argparse, datetime, json, os, random, re, sys, tempfile, time
+import argparse, datetime, json, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from flow_browser import (CDP_URL, HOME_URL, FlowBrowser, TransportError, chrome_cmdline,
@@ -42,6 +42,49 @@ PRE_CLICK_REASONS = ("ref_not_found", "submit_disabled")
 PRE_CLICK_FATALS = ("flow_not_ready", "settings_mismatch", "reference_attach_failed")
 PREFLIGHT_FATAL = {"login_required": "login_required", "flow_not_ready": "flow_not_ready"}
 TRANSIENT_RE = re.compile(r"fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|Target closed|WebSocket|browser has been closed|cdp connect failed", re.I)
+# Flow's daily/usage limit notice: a fatal whose problems mention one of these is a quota stop
+QUOTA_RE = re.compile(r"한도|limit|quota|daily|하루|일일", re.I)
+
+
+def is_quota_fatal(fatal):
+    """True when a fatal stop was Flow's daily/usage limit (problem_text problems)."""
+    texts = (fatal or {}).get("problems") or []
+    return any(QUOTA_RE.search(str(t)) for t in texts)
+
+
+def _quota_reason(fatal):
+    for t in (fatal or {}).get("problems") or []:
+        if QUOTA_RE.search(str(t)):
+            return "Flow 한도: " + " ".join(str(t).split())[:60]
+    return "Flow 일일 한도"
+
+
+def notify_limit_login(fatal):
+    """Ask the shared limit-login helper to open another Google account's login tab.
+
+    Best effort: a missing helper (another worker still writing it) or any error is ignored;
+    this must never change the run's exit path or code.
+    """
+    exe = shutil.which("limit-login")
+    if not exe:
+        return False
+    try:
+        subprocess.run([exe, "flow", "--reason", _quota_reason(fatal)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       stdin=subprocess.DEVNULL, check=False, timeout=30)
+        return True
+    except Exception:
+        return False
+
+
+def record_quota_fatal(mpath, manifest, fatal):
+    """Persist a quota stop as fatal_kind=quota and open a login tab once."""
+    if not is_quota_fatal(fatal):
+        return False
+    manifest["fatal_kind"] = "quota"
+    write_json(mpath, manifest)
+    notify_limit_login(fatal)
+    return True
 
 
 def prior_unresolved(entry):
@@ -381,6 +424,7 @@ def run(args):
                                  "hint": "flow-run --doctor 로 진단한다. 로그인 만료면 사용자가 전용 Chrome에서 직접 로그인한다"}
                         manifest["fatal"] = fatal
                         write_json(mpath, manifest)
+                        record_quota_fatal(mpath, manifest, fatal)
                         print(json.dumps({"fatal": fatal}, ensure_ascii=False))
                         return 2
                     project_url, project_src = info["url"], "created"
@@ -402,6 +446,7 @@ def run(args):
                              "hint": "python3 tools/flow_run.py --doctor 로 진단하고, 원인이 풀리기 전에는 생성하지 않는다"}
                     manifest["fatal"] = fatal
                     write_json(mpath, manifest)
+                    record_quota_fatal(mpath, manifest, fatal)
                     print(json.dumps({"fatal": fatal}, ensure_ascii=False))
                     return 2
                 for idx, o in enumerate(todo):
@@ -409,6 +454,7 @@ def run(args):
                     by_id[o["id"]] = start_entry(prev, o)
                     manifest["items"] = list(by_id.values())
                     manifest["fatal"] = None
+                    manifest.pop("fatal_kind", None)
                     write_json(mpath, manifest)
 
                     def on_submit(item_id=o["id"]):
@@ -465,6 +511,7 @@ def run(args):
                      "hint": "python3 tools/flow_run.py --doctor 로 진단한다"}
             manifest["fatal"] = fatal
             write_json(mpath, manifest)
+            record_quota_fatal(mpath, manifest, fatal)
             print(json.dumps({"fatal": fatal}, ensure_ascii=False))
             return 2
         if getattr(br, "closed_dialogs", None):
@@ -478,6 +525,8 @@ def run(args):
     summary = {"done": st.count("done"), "partial": st.count("partial"), "failed": st.count("failed"),
                "submitted": st.count("submitted"), "blocked": blocked, "fatal": fatal}
     print(json.dumps(summary, ensure_ascii=False))
+    if fatal:
+        record_quota_fatal(mpath, manifest, fatal)
     return 2 if fatal else (3 if blocked else 0)
 
 

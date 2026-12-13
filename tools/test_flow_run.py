@@ -364,6 +364,55 @@ class FlowRunSafety(unittest.TestCase):
         self.assertEqual(self.manifest()["fatal"]["fatal"], "incomplete_item")
         self.assertEqual(self.item()["status"], "submitted")
 
+    # ---------------------------------------------------------------- quota -> login tab
+    def test_is_quota_fatal_recognizes_limit_notices(self):
+        self.assertTrue(flow_run.is_quota_fatal({"fatal": "problem_text",
+                                                 "problems": ["일일 생성 한도에 도달했습니다"]}))
+        self.assertTrue(flow_run.is_quota_fatal({"problems": ["Daily limit reached"]}))
+        self.assertTrue(flow_run.is_quota_fatal({"problems": ["quota exceeded"]}))
+        self.assertTrue(flow_run.is_quota_fatal({"problems": ["오늘 하루 생성 제한"]}))
+        self.assertFalse(flow_run.is_quota_fatal({"fatal": "problem_text", "problems": ["알 수 없는 오류"]}))
+        self.assertFalse(flow_run.is_quota_fatal({"fatal": "login_required", "error": "login_required"}))
+        self.assertFalse(flow_run.is_quota_fatal(None))
+        self.assertFalse(flow_run.is_quota_fatal({}))
+
+    def quota_step(self):
+        text = "일일 생성 한도에 도달했습니다"
+        return {"result": fail_result(reason="no_output", problems=[text]),
+                "fatal": {"fatal": "problem_text", "problems": [text]}}
+
+    def test_quota_fatal_records_kind_and_calls_limit_login_once(self):
+        fake = FakeBrowser(script=[self.quota_step()])
+        with mock.patch.object(flow_run.shutil, "which", return_value="/usr/bin/limit-login"), \
+             mock.patch.object(flow_run.subprocess, "run") as run:
+            code, _ = self.invoke(fake)
+        self.assertEqual(code, 2, "a quota stop keeps the fatal exit code")
+        self.assertEqual(self.manifest()["fatal_kind"], "quota")
+        run.assert_called_once()
+        args = run.call_args[0][0]
+        self.assertEqual(args[:3], ["/usr/bin/limit-login", "flow", "--reason"])
+        self.assertTrue(args[3])
+        self.assertIn("한도", args[3])
+
+    def test_quota_fatal_without_helper_is_ignored(self):
+        fake = FakeBrowser(script=[self.quota_step()])
+        with mock.patch.object(flow_run.shutil, "which", return_value=None), \
+             mock.patch.object(flow_run.subprocess, "run") as run:
+            code, _ = self.invoke(fake)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.manifest()["fatal_kind"], "quota", "the quota kind is still recorded")
+        run.assert_not_called()
+
+    def test_non_quota_fatal_does_not_call_limit_login(self):
+        fake = FakeBrowser(script=[{"result": fail_result(reason="no_output", problems=["알 수 없는 오류"]),
+                                    "fatal": {"fatal": "problem_text", "problems": ["알 수 없는 오류"]}}])
+        with mock.patch.object(flow_run.shutil, "which", return_value="/usr/bin/limit-login"), \
+             mock.patch.object(flow_run.subprocess, "run") as run:
+            code, _ = self.invoke(fake)
+        self.assertEqual(code, 2)
+        run.assert_not_called()
+        self.assertNotIn("fatal_kind", self.manifest())
+
     # ---------------------------------------------------------------- naming / CLI surface
     def test_versioned_names_do_not_cross_ids(self):
         (self.run_dir / "images").mkdir(parents=True)
