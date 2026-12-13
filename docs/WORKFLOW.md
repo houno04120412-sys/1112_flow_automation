@@ -57,6 +57,7 @@ python3 tools/flow_run.py prompts.jsonl --ratio 1:1 --count 2 --quality 1k
 .venv/bin/python tools/review.py fit <run> --size 1080x1920   # 또는 1080x1080, 1920x1080
 ```
 합격한 항목만 `final_<WxH>/`에서 전달한다. 원본은 고치지 않는다.
+2K는 Flow 내장 다운로드로 받는다(위 2단계). 2K가 `no_begin`으로 멈추면(2026-12-11) 전용 Chrome을 재시작하고 1K로 확보한다. 4배처럼 큰 확대는 Magnific으로 한다.
 
 ### 가시 워터마크가 있는 컷
 - 먼저 다운로드 원본을 확인한다. 원본에 표시가 없으면 기본 `fit`만 쓴다. 표시가 있다면 Flow 프로필의 `Visible watermarking` 옵션이 계정에서 허용되는지 확인하고, 끌 수 있으면 공식 설정을 우선한다. [Google Flow 도움말](https://support.google.com/flow/answer/16353333?hl=en) 기준으로 한국에서는 Google One AI Ultra 20x가 아니면 가시 표시가 자동 적용된다.

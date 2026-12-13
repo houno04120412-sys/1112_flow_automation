@@ -33,8 +33,8 @@ when_to_use: 'Generate images or attach character sheets in Flow or Nano Banana,
    긴 배치는 `nohup ~/.agents/bin/flow-run ... > <run>/run.log 2>&1 &`로 백그라운드 실행하고 `manifest.json`으로 진행을 본다.
 4. **검사 게이트**: `~/.agents/bin/flow-review check <run>` → `FAIL` 항목은 판정 없이 재생성 목록으로.
 5. **몽타주 판정**: `~/.agents/bin/flow-review montage <run>` → `montage_NN.jpg`만 본다(원본을 한 장씩 열지 않음). 불합격은 새 id(`c03_2`)로 `redo.jsonl`에 넣어 같은 `--run`으로 다시 실행. 같은 장면 2회 연속 불합격이면 프롬프트 방향을 바꾸거나 보고.
-6. **납품**: 1080 규격이 필요하면 생성 때 `--quality 2k`(count 2 이하)로 받고 `~/.agents/bin/flow-review fit <run> --size 1080x1920|1080x1080|1920x1080`. 1K 원본은 1080보다 작아 `fit`이 거부한다(정상). 15절 폴더 구조 프로젝트면 합격본을 `export/<MMDD>/`에 `_1` 버전 이름으로 복사한다.
-   가시 워터마크가 다운로드 원본에 있으면 Flow의 공식 표시 설정을 우선 확인한다. 표시를 유지해야 하는 경우에는 기본 납품을 유지한다. 편집이 허용되고 좌하단이 여백인 컷만 `fit`에 `--label <몽타주 라벨> --crop-bottom <원본 픽셀 수>`를 함께 추가하고, 별도 출력에서 표시 잔여·구도·인물 잘림을 확인한 뒤 납품한다. 확대나 일괄 제거는 하지 않는다. 자세한 기준은 원본 저장소의 `docs/WORKFLOW.md` 납품 절을 따른다.
+6. **납품**: 1080 규격이 필요하면 생성 때 `--quality 2k`(count 2 이하)로 받고 `~/.agents/bin/flow-review fit <run> --size 1080x1920|1080x1080|1920x1080`. 1K 원본은 1080보다 작아 `fit`이 거부한다(정상). 2K는 Flow 내장 다운로드로 받는다. 2K가 `no_begin`으로 멈추면(2026-12-11) 전용 Chrome을 재시작하고 1K로 확보한다. 4배처럼 큰 확대는 Magnific으로 한다. 15절 폴더 구조 프로젝트면 합격본을 `export/<MMDD>/`에 `_1` 버전 이름으로 복사한다.
+   가시 워터마크가 다운로드 원본에 있으면 Flow의 공식 표시 설정을 우선 확인한다. 표시를 유지해야 하는 경우에는 기본 납품을 유지한다. 편집이 허용되고 좌하단이 여백인 컷만 `fit`에 `--label <몽타주 라벨> --crop-bottom <원본 픽셀 수>`를 함께 추가하고, 별도 출력에서 표시 잔여·구도·인물 잘림을 확인한 뒤 납품한다. 워터마크를 피하려는 확대·일괄 제거는 하지 않는다. 자세한 기준은 원본 저장소의 `docs/WORKFLOW.md` 납품 절을 따른다.
 
 ## 동작 사실 (2026-11-16 CDP 실측)
 - 화면 비점유: 전용 Chrome은 최소화 상태에서 백그라운드 탭 + DevTools 프로토콜로 조작하고, 창을 앞으로 가져오지 않는다(생성 중 포커스 샘플 45회 중 전용 Chrome 0회).
