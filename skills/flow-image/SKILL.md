@@ -22,6 +22,8 @@ when_to_use: 'Generate images or attach character sheets in Flow or Nano Banana,
 2. **Flow 프로젝트는 사용자에게 묻지 않는다.** `flow-run`은 작업 폴더(현재 위치를 담은 `~/project_wsl/<이름>`, 그 밖이면 현재 폴더)마다 Flow 프로젝트 하나를 쓴다. 첫 실행 때 폴더 이름을 제목으로 새 프로젝트를 자동 생성해 그 폴더의 `.flow_project.json`에 저장하고, 이후 실행은 그 프로젝트를 재사용한다. 같은 `--run`을 이어서 실행하면 그 실행의 프로젝트를 그대로 쓴다(`ref_title` 참조가 그 프로젝트 안에 있으므로). 그래서 반드시 작업 프로젝트 폴더에서 실행한다. 사용자가 URL을 직접 지정할 때만 `--project-url`(그 폴더에 기억됨)을 쓰고, 사용자가 원하거나 저장된 프로젝트가 Flow에서 삭제됐으면 `--new-project`로 새로 만든다. 다른 사람의 시험 프로젝트를 기본값으로 쓰지 않는다.
 3. 브라우저는 Aside가 아니라 Flow 전용 Windows Chrome(프로필 `C:\Users\houno\AppData\Local\flow-automation\chrome-profile`, CDP `127.0.0.1:9222`)이다. 꺼져 있으면 `flow-run`이 창 없이 자동으로 띄운다(수동: `~/.agents/bin/flow-browser start`). 이 프로필에서 로그아웃·쿠키 삭제·프로필 삭제 금지. `login_required`·`flow_not_ready`(로그인 만료 등)가 나면 사용자에게 작업 표시줄에서 최소화된 전용 Chrome 창을 열어 직접 Google 로그인하도록 요청한다(handoff). 전용 Chrome은 창 없이 시작하고 Flow 탭은 최소화된 창에 열리므로 화면에 뜨거나 포커스를 가져가지 않는다. 헤드리스 모드는 쓰지 않는다(reCAPTCHA·계정 제재 위험).
 4. `~/.agents/bin/flow-run --doctor`로 CDP 연결·Google 로그인·프로젝트 입력창(프로젝트가 아직 없으면 Flow 홈의 `새 프로젝트` 버튼)을 확인한다. 생성 전에도 자동 검사하며, `READY`가 아니면(종료코드 1) 생성하지 않는다.
+   - CDP 주소 조회나 WebSocket 연결이 실패하면 생성 전에 새 주소를 조회해 한 번 더 연결한다. `flow-browser check`는 CDP HTTP 응답, `flow-run --doctor`는 실제 WebSocket 연결과 Flow 페이지까지 확인한다.
+   - `NOT REACHABLE`이면 `wslinfo --networking-mode`가 `mirrored`인지 확인하고 `flow-browser start`로 자동 시작 상태를 확인한다. Chrome을 수동으로 재시작하기 전에는 진행 중인 Flow 배치가 없는지 확인한다.
 
 ## 절차
 1. **기획(모델 판단)**: 고정 블록(그림체·팔레트·캐릭터 외형·의상·공간)을 한 번 정해 모든 프롬프트에 그대로 넣고, 장면마다 행동·배경·구도만 바꾼다. 영어 프롬프트가 안정적이다.

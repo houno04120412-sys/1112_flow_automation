@@ -30,9 +30,13 @@ import sys
 import time
 import urllib.request
 import uuid
+from http.client import HTTPException
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
-CDP_URL = os.environ.get("FLOW_CDP_URL", "http://127.0.0.1:9222")
+DEFAULT_CDP_URL = "http://127.0.0.1:9222"
+CDP_URL = os.environ.get("FLOW_CDP_URL", DEFAULT_CDP_URL)
+DIRECT_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 CHROME_EXE = "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
 CHROME_ARGS = [
     "--remote-debugging-port=9222",
@@ -131,13 +135,33 @@ def _norm(s):
     return "".join(ch for ch in (s or "") if ch.isalnum()).lower()
 
 
-def cdp_version(timeout=3.0):
+def cdp_version(timeout=3.0, *, url=CDP_URL):
     """Browser version dict from the CDP endpoint, or None when unreachable."""
     try:
-        with urllib.request.urlopen(CDP_URL + "/json/version", timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except Exception:
+        loopback = urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
+        opener = DIRECT_HTTP.open if loopback else urllib.request.urlopen
+        with opener(url.rstrip("/") + "/json/version", timeout=timeout) as r:
+            version = json.load(r)
+        return version if isinstance(version, dict) else None
+    except (OSError, ValueError, HTTPException):
         return None
+
+
+def cdp_websocket(url):
+    version = cdp_version(url=url)
+    if not version:
+        raise TransportError("CDP /json/version unreachable")
+    address = version.get("webSocketDebuggerUrl")
+    endpoint = urlsplit(url)
+    try:
+        socket = urlsplit(address if isinstance(address, str) else "")
+    except ValueError as e:
+        raise TransportError("CDP /json/version has an invalid browser WebSocket") from e
+    if (socket.scheme not in ("ws", "wss")
+            or not re.fullmatch(r"/devtools/browser/[^/]+", socket.path)):
+        raise TransportError("CDP /json/version has no browser WebSocket")
+    scheme = "wss" if endpoint.scheme == "https" else "ws"
+    return urlunsplit((scheme, endpoint.netloc, socket.path, socket.query, ""))
 
 
 def chrome_cmdline():
@@ -151,15 +175,38 @@ def start_chrome(wait_s=20):
     """Start the dedicated Chrome only when its CDP endpoint is not already answering."""
     if cdp_version():
         return "already_running"
+    if CDP_URL.rstrip("/") != DEFAULT_CDP_URL:
+        return "configured_endpoint_unreachable"
     if not os.path.exists(CHROME_EXE):
         return "chrome_not_found"
-    subprocess.Popen([CHROME_EXE] + CHROME_ARGS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.time() + wait_s
-    while time.time() < deadline:
-        if cdp_version():
+    try:
+        subprocess.Popen([CHROME_EXE] + CHROME_ARGS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return "chrome_launch_failed"
+    deadline = time.monotonic() + wait_s
+    while (remaining := deadline - time.monotonic()) > 0:
+        if cdp_version(timeout=min(1, remaining)):
             return "started"
-        time.sleep(0.5)
-    return "failed"
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    return "chrome_start_timeout"
+
+
+def connect_cdp(chromium, url):
+    """Refresh the browser WebSocket once if Chrome is slow or restarts during attach."""
+    errors = []
+    for attempt in range(2):
+        socket = None
+        try:
+            socket = cdp_websocket(url)
+            return chromium.connect_over_cdp(socket, timeout=10000)
+        except Exception as e:
+            detail = str(e).replace(socket, "<browser WebSocket>") if socket else str(e)
+            phase = "WebSocket attach" if socket else "discovery"
+            summary = detail.splitlines()[0][:130] if detail else type(e).__name__
+            errors.append(f"{phase}: {summary}")
+            if attempt == 0:
+                time.sleep(0.5)
+    raise TransportError("cdp connect failed: " + " | ".join(errors))
 
 
 def classify_signin(url, has_prompt, has_session):
@@ -345,11 +392,11 @@ class FlowBrowser:
             _reexec_with_venv()
         self._pw = sync_playwright().start()
         try:
-            self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url)
-        except Exception as e:
+            self._browser = connect_cdp(self._pw.chromium, self.cdp_url)
+        except Exception:
             self._pw.stop()
             self._pw = None
-            raise TransportError("cdp connect failed: %s" % e)
+            raise
         self._minimize_windows()
         # per-run staging folder: concurrent runs never share download files
         run_tag = "run-%d-%d" % (os.getpid(), int(time.time()))

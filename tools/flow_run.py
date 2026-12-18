@@ -260,7 +260,8 @@ def doctor_hints(d):
     if s == "cdp_unreachable":
         return [start, "시작 후 --doctor를 다시 실행한다."] + common
     if s == "connect_failed":
-        return [start, "CDP 응답이 있는데 붙지 못하면 전용 Chrome을 재시작한다(프로필·로그인은 그대로 둔다)."] + common
+        return ["CDP 조회와 WebSocket 연결 중 어느 단계가 실패했는지 probe 오류를 확인한다.",
+                "전용 Chrome을 재시작하기 전에 실행 중인 Flow 배치가 없는지 확인한다."] + common
     if s == "login_required":
         return ["작업 표시줄에서 최소화된 전용 Chrome 창을 열고, 사용자가 직접 Google 로그인을 진행한다(로그아웃·쿠키 삭제·프로필 삭제 금지). 끝나면 창은 다시 최소화한다.",
                 "로그인 후 --doctor를 다시 실행한다."] + common
@@ -409,10 +410,12 @@ def run(args):
         return 0
     fatal, done_since_rest = None, 0
     if todo:
-        if not cdp_version():
-            # the dedicated Chrome starts windowless and only when not running: no user step needed
-            print(json.dumps({"chrome": start_chrome()}, ensure_ascii=False))
         try:
+            if not cdp_version():
+                startup = start_chrome()
+                print(json.dumps({"chrome": startup}, ensure_ascii=False))
+                if startup not in ("started", "already_running"):
+                    raise TransportError("Chrome startup: " + startup)
             with FlowBrowser() as br:
                 if not project_url:
                     try:

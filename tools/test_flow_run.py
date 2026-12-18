@@ -76,6 +76,39 @@ def fail_result(item_id="a", reason="no_output", **kw):
     return {"id": item_id, "status": "failed", "reason": reason, "gen_s": 1.0, **kw}
 
 
+class CdpConnection(unittest.TestCase):
+    def test_retry_refreshes_stale_browser_address(self):
+        chromium = mock.Mock()
+        chromium.connect_over_cdp.side_effect = [RuntimeError("browser restarted"), mock.sentinel.browser]
+        url = "http://127.0.0.1:9222"
+        versions = [{"webSocketDebuggerUrl": f"ws://localhost:9222/devtools/browser/{name}"}
+                    for name in ("old", "new")]
+        with mock.patch.object(flow_browser, "cdp_version", side_effect=versions) as get_version, \
+             mock.patch.object(flow_browser.time, "sleep"):
+            self.assertIs(flow_browser.connect_cdp(chromium, url), mock.sentinel.browser)
+        self.assertEqual(get_version.call_args_list, [mock.call(url=url), mock.call(url=url)])
+        self.assertEqual(chromium.connect_over_cdp.call_args_list, [
+            mock.call("ws://127.0.0.1:9222/devtools/browser/old", timeout=10000),
+            mock.call("ws://127.0.0.1:9222/devtools/browser/new", timeout=10000),
+        ])
+
+    def test_discovery_failure_is_bounded_and_never_attaches(self):
+        chromium = mock.Mock()
+        with mock.patch.object(flow_browser, "cdp_version", return_value=None) as get_version, \
+             mock.patch.object(flow_browser.time, "sleep"):
+            with self.assertRaisesRegex(flow_browser.TransportError, "discovery: CDP /json/version unreachable"):
+                flow_browser.connect_cdp(chromium, "http://127.0.0.1:9222")
+        self.assertEqual(get_version.call_count, 2)
+        chromium.connect_over_cdp.assert_not_called()
+
+    def test_custom_endpoint_failure_never_launches_local_chrome(self):
+        with mock.patch.object(flow_browser, "CDP_URL", "http://127.0.0.1:9333"), \
+             mock.patch.object(flow_browser, "cdp_version", return_value=None), \
+             mock.patch.object(flow_browser.subprocess, "Popen") as launch:
+            self.assertEqual(flow_browser.start_chrome(), "configured_endpoint_unreachable")
+        launch.assert_not_called()
+
+
 class FlowRunSafety(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -231,6 +264,20 @@ class FlowRunSafety(unittest.TestCase):
         self.assertIn("flow_browser.py start", text)
         self.assertIn("--remote-debugging-port=9222", text)
         self.assertIn(r"--user-data-dir=C:\Users\houno\AppData\Local\flow-automation\chrome-profile", text)
+
+    def test_chrome_start_failure_is_recorded_without_submission(self):
+        args = ["flow_run.py", str(self.prompts), "--project-dir", str(self.root),
+                "--run", str(self.run_dir)]
+        with mock.patch.object(sys, "argv", args), \
+             mock.patch.object(flow_run, "cdp_version", return_value=None), \
+             mock.patch.object(flow_run, "start_chrome", return_value="chrome_start_timeout"), \
+             mock.patch.object(flow_run, "FlowBrowser") as browser, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(flow_run.main(), 2)
+        browser.assert_not_called()
+        self.assertEqual(self.manifest()["fatal"]["fatal"], "transport_unavailable")
+        self.assertIn("chrome_start_timeout", self.manifest()["fatal"]["error"])
+        self.assertEqual(self.manifest()["items"], [])
 
     # ---------------------------------------------------------------- resume safety
     def test_submitted_item_is_not_resubmitted_on_resume(self):

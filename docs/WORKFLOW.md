@@ -9,6 +9,8 @@
 - Flow 프로젝트는 작업 폴더(현재 위치를 담은 `~/project_wsl/<이름>`, 그 밖이면 현재 폴더)마다 하나를 자동으로 쓴다. 첫 생성 때 폴더 이름을 제목으로 새 프로젝트를 만들어 `<작업 폴더>/.flow_project.json`에 저장하고 이후 재사용한다. 우선순위: `--project-url`(그 폴더에 기억) > `FLOW_PROJECT_URL` > 이어서 실행하는 `--run`의 `manifest.json` `project_url` > 저장된 폴더 프로젝트 > 새로 생성. `--new-project`는 새로 만들어 폴더 프로젝트를 바꾸고 이전 것은 `previous`에 남긴다. `--project-dir`·`--project-title`로 폴더·제목을 바꿀 수 있다.
 - 전용 Chrome이 꺼져 있으면 생성 명령이 창 없이 자동으로 띄운다.
 - 연결 진단: `python3 tools/flow_run.py --doctor`. CDP 연결·Google 로그인·프로젝트 페이지 준비(프롬프트 입력창, 프로젝트가 아직 없으면 Flow 홈의 `새 프로젝트` 버튼)를 확인하며, `READY`가 아니면(종료코드 1) 생성하지 않는다. 생성 명령에도 같은 자동 사전 검사가 적용된다.
+- `flow-browser check`는 CDP HTTP 응답을 확인한다. 실제 연결은 `/json/version`에서 확인한 브라우저 WebSocket 주소를 사용한다. 접속에 실패하면 새 주소를 조회해서 한 번 더 연결하며, 두 번 실패하면 조회(`discovery`)와 접속(`WebSocket attach`) 중 실패한 단계를 기록한다.
+- CDP가 응답하지 않으면 WSL에서 `wslinfo --networking-mode`가 `mirrored`인지 확인하고 `flow-browser start`로 시작 결과를 확인한다. 시작 실패 상태는 생성 실행의 `manifest.json`에도 기록된다. 전용 Chrome을 수동으로 재시작하기 전에는 진행 중인 Flow 배치가 없는지 확인한다.
 - Pillow·Playwright는 프로젝트 venv에 둔다: `python3 install.py`가 `pillow==12.0.0`·`playwright==1.65.2`를 설치한다(브라우저 내려받기 불필요). `review.py`는 `.venv/bin/python`으로 실행한다.
 - 셀프 테스트: `python3 tools/flow_run.py --self-test`, `.venv/bin/python tools/review.py --self-test`가 둘 다 `PASS`여야 한다.
 - 마우스·키보드를 빼앗지 않는다: 전용 Chrome의 백그라운드 탭에 CDP로 클릭·입력하고 창을 앞으로 가져오지 않는다. 생성은 `nohup ... &`로 백그라운드에서 돌리고 로그 파일만 읽는다.
