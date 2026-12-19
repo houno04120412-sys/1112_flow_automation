@@ -825,6 +825,118 @@ class FlowBrowserUnits(unittest.TestCase):
         self.assertFalse(flow_run.is_ambiguous(result, []), result)
         self.assertTrue(flow_run.is_ambiguous(dict(result, submission_unresolved=True), []))
 
+    def _run_generate(self, tile_steps, item=None, gen_timeout=60, attach_s=2.0):
+        now = 0.0
+        submitted = None
+        marked = []
+        downloads = []
+
+        def wait(ms):
+            nonlocal now
+            now += ms / 1000
+
+        def submit():
+            nonlocal submitted
+            submitted = now
+
+        def attach(*_):
+            wait(attach_s * 1000)
+
+        def evaluate(script, *args):
+            if script == flow_browser.TILE_INFO_JS:
+                return tile_steps(now, submitted)
+            if script == flow_browser.TILE_SRCS_JS:
+                return [t["src"] for t in tile_steps(now, submitted)]
+            if script == flow_browser.MARK_JS:
+                key, val, _mark, _sel = args[0]
+                if key == "src":
+                    marked.append(val)
+                return "Result"
+            return None
+
+        def download(*_a, **_k):
+            downloads.append(now)
+            return JPEG
+
+        browser = flow_browser.FlowBrowser()
+        browser._settings = "1:1|1"
+        page = mock.Mock()
+        page.get_by_role.return_value.is_disabled.return_value = False
+        page.wait_for_timeout.side_effect = wait
+        page.evaluate.side_effect = evaluate
+        item = item or {"id": "a", "ref_file": "/unused.png", "prompt": "walk scene",
+                        "ratio": "1:1", "count": 1}
+        with (mock.patch.object(flow_browser, "time", mock.Mock(time=lambda: now)),
+              mock.patch.object(browser, "_ensure_page", return_value=page),
+              mock.patch.object(browser, "_attach_reference_file", side_effect=attach),
+              mock.patch.object(browser, "_download_via_staging", side_effect=download)):
+            result, images, fatal = browser.generate(
+                "https://flow.google.com/project/x", item, "1K 원본 크기", submit, gen_timeout, 30)
+        return {"result": result, "images": images, "fatal": fatal, "marked": marked,
+                "downloads": downloads, "submitted": submitted, "now": now}
+
+    def test_late_existing_tile_waits_for_stable_list_and_ref_tile_is_not_a_result(self):
+        old = {"src": "old.png", "title": "Old scene"}
+        late = {"src": "late.png", "title": "Previous result"}
+        ref_tile = {"src": "refasset.png", "title": "flow-ref-deadbeef.png"}
+        result = {"src": "result.png", "title": "Walking pose"}
+
+        def steps(t, submitted):
+            if submitted is None:
+                tiles = [old]
+                if t >= 4.5:  # appears asynchronously after the reference upload
+                    tiles.append(late)
+                return tiles
+            tiles = [old, late]
+            if t - submitted >= 2.5:  # reference tile shows up after submit
+                tiles.append(ref_tile)
+            if t - submitted >= 20:
+                tiles.append(result)
+            return tiles
+
+        out = self._run_generate(steps)
+        self.assertEqual((out["result"]["status"], out["images"], out["fatal"]),
+                         ("done", [(1, JPEG)], None), out["result"])
+        self.assertEqual(len(out["downloads"]), 1)
+        self.assertGreaterEqual(out["downloads"][0] - out["submitted"], 19.9)
+        self.assertEqual(set(out["marked"]), {"result.png"})
+        self.assertGreaterEqual(out["result"]["gen_s"], 8.0)
+
+    def test_fast_result_before_min_generation_wait_is_rejected(self):
+        def steps(t, submitted):
+            if submitted is None:
+                return []
+            if t - submitted >= 2.5:
+                return [{"src": "fast.png", "title": "Walking pose"}]
+            return []
+
+        out = self._run_generate(steps)
+        self.assertEqual(out["result"]["status"], "done")
+        self.assertGreaterEqual(out["downloads"][0] - out["submitted"], flow_browser.MIN_GEN_WAIT_S)
+        self.assertGreaterEqual(out["result"]["gen_s"], flow_browser.MIN_GEN_WAIT_S)
+
+    def test_reference_src_is_remembered_after_its_title_disappears(self):
+        old = {"src": "old.png", "title": "Old scene"}
+        result = {"src": "result.png", "title": "Walking pose"}
+
+        def steps(t, submitted):
+            if submitted is None:
+                return [old]
+            tiles = [old]
+            dt = t - submitted
+            if dt >= 2.5:
+                title = "flow-ref-abc123.png" if dt < 5.0 else ""
+                tiles.append({"src": "refasset.png", "title": title})
+            if dt >= 12:
+                tiles.append(result)
+            return tiles
+
+        out = self._run_generate(steps)
+        self.assertEqual(out["result"]["status"], "done")
+        self.assertEqual(len(out["downloads"]), 1)
+        self.assertGreaterEqual(out["downloads"][0] - out["submitted"], 12.4)
+        self.assertEqual(set(out["marked"]), {"result.png"})
+
     def test_chrome_cmdline_carries_the_exact_flags(self):
         c = flow_browser.chrome_cmdline()
         for frag in ("--remote-debugging-port=9222",

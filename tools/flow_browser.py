@@ -62,6 +62,16 @@ NEW_PROJECT_NAME = "새 프로젝트"
 TITLE_INPUT_NAME = "수정 가능한 텍스트"
 
 TILE = 'img[alt="사용자 이미지를 표시하는 타일"]'
+TILE_INFO_JS = """(s) => [...document.querySelectorAll(s)].map((i) => {
+  const g = i.closest('[role=group]');
+  return {src: i.src, title: g ? (g.getAttribute('aria-label') || '') : ''};
+})"""
+REF_TILE_PREFIX = "flow-ref-"
+MIN_GEN_WAIT_S = 8.0
+TILE_STABLE_SETTLE_MS = 1500
+TILE_STABLE_POLL_MS = 1000
+TILE_STABLE_READS = 3
+TILE_STABLE_MAX_S = 15.0
 BOX_NAME = "무엇을 만들고 싶으신가요?"
 SUBMIT_NAME = "생성 시작"
 SETTINGS_NAME = "설정 트리거"
@@ -652,7 +662,12 @@ class FlowBrowser:
                 return {"id": item["id"], "status": "failed", "reason": "ref_not_found"}, [], None
             page.get_by_role("menuitem", name=ADD_TO_PROMPT_MENU).click(timeout=10000)
             page.wait_for_timeout(1200)
-        before = set(self._tile_srcs(page))
+        tiles = self._wait_tile_stability(page)
+        ref_titles = {item["ref_title"]} if item.get("ref_title") else set()
+        ref_titles.update(self._reference_assets.values())
+        ref_srcs = set()
+        self._note_ref_tiles(tiles, ref_titles, ref_srcs)
+        before = {t["src"] for t in tiles}
         box = page.get_by_role("textbox", name=BOX_NAME)
         box.click(timeout=10000)
         page.keyboard.insert_text(item["prompt"])
@@ -667,10 +682,14 @@ class FlowBrowser:
         deadline = t0 + gen_timeout_s
         fresh = []
         while time.time() < deadline:
-            fresh = [s for s in self._tile_srcs(page) if s not in before]
-            if len(fresh) >= item["count"]:
+            tiles = self._tile_infos(page)
+            self._note_ref_tiles(tiles, ref_titles, ref_srcs)
+            fresh = self._fresh_srcs(tiles, before, ref_srcs, ref_titles)
+            if len(fresh) >= item["count"] and time.time() - t0 >= MIN_GEN_WAIT_S:
                 break
             page.wait_for_timeout(2500)
+        if time.time() - t0 < MIN_GEN_WAIT_S:
+            fresh = []
         fresh = fresh[: item["count"]]
         got, gen_s = len(fresh), round(time.time() - t0, 1)
         if got == 0:
@@ -797,6 +816,51 @@ class FlowBrowser:
 
     def _tile_srcs(self, page):
         return page.evaluate(TILE_SRCS_JS, TILE)
+
+    def _tile_infos(self, page):
+        infos = page.evaluate(TILE_INFO_JS, TILE)
+        if infos is None:
+            return [{"src": s, "title": ""} for s in self._tile_srcs(page)]
+        return [{"src": t.get("src") or "", "title": t.get("title") or ""} for t in infos]
+
+    def _wait_tile_stability(self, page):
+        """Wait until the tile list stops changing (late async project/ref tiles settle)."""
+        deadline = time.time() + TILE_STABLE_MAX_S
+        prev = None
+        tiles = []
+        reads = 0
+        page.wait_for_timeout(TILE_STABLE_SETTLE_MS)
+        while True:
+            tiles = self._tile_infos(page)
+            key = [(t["src"], t["title"]) for t in tiles]
+            if key == prev:
+                reads += 1
+            else:
+                reads = 1
+            prev = key
+            if reads >= TILE_STABLE_READS or time.time() >= deadline:
+                return tiles
+            page.wait_for_timeout(TILE_STABLE_POLL_MS)
+
+    def _note_ref_tiles(self, tiles, ref_titles, ref_srcs):
+        for t in tiles:
+            if t["src"] and self._is_ref_tile(t, ref_titles):
+                ref_srcs.add(t["src"])
+
+    def _is_ref_tile(self, tile, ref_titles):
+        title = tile.get("title") or ""
+        return title.startswith(REF_TILE_PREFIX) or title in ref_titles
+
+    def _fresh_srcs(self, tiles, before, ref_srcs, ref_titles):
+        out = []
+        for t in tiles:
+            src, title = t["src"], t["title"]
+            if not src or src in before or src in ref_srcs or src in out:
+                continue
+            if title.startswith(REF_TILE_PREFIX) or title in ref_titles:
+                continue
+            out.append(src)
+        return out
 
     def _attach_reference_file(self, page, project_url, path):
         """Upload an explicitly supplied image through the UI and verify its prompt chip."""
